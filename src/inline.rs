@@ -61,16 +61,45 @@ fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
+fn lowercase_chars(value: &str) -> impl Iterator<Item = char> + '_ {
+    value.chars().flat_map(char::to_lowercase)
+}
+
 fn find_brand_match(text: &str, brand: &str) -> Option<(usize, usize)> {
-    let lower_text = text.to_lowercase();
-    let lower_brand = brand.to_lowercase();
-    let mut start_at = 0;
-    while let Some(rel) = lower_text[start_at..].find(&lower_brand) {
-        let start = start_at + rel;
-        let end = start + brand.len();
-        if end > text.len() {
-            return None;
+    let brand_lower: Vec<char> = lowercase_chars(brand).collect();
+    if brand_lower.is_empty() {
+        return None;
+    }
+    // Match on the original string. Unicode lowercasing can change byte
+    // length (`İ` -> `i̇`), so offsets from a lowercased copy are unsafe.
+    let bounds: Vec<usize> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    for start_idx in 0..bounds.len().saturating_sub(1) {
+        let start = bounds[start_idx];
+        let mut matched = 0;
+        let mut end_idx = start_idx;
+        let mut failed = false;
+        while matched < brand_lower.len() && end_idx + 1 < bounds.len() {
+            let slice = &text[bounds[end_idx]..bounds[end_idx + 1]];
+            for ch in lowercase_chars(slice) {
+                if matched >= brand_lower.len() || ch != brand_lower[matched] {
+                    failed = true;
+                    break;
+                }
+                matched += 1;
+            }
+            if failed {
+                break;
+            }
+            end_idx += 1;
         }
+        if failed || matched != brand_lower.len() {
+            continue;
+        }
+        let end = bounds[end_idx];
         let prev_ok = text[..start]
             .chars()
             .next_back()
@@ -81,15 +110,8 @@ fn find_brand_match(text: &str, brand: &str) -> Option<(usize, usize)> {
             .next()
             .map(|c| !is_word_char(c))
             .unwrap_or(true);
-        if prev_ok && next_ok && text.is_char_boundary(start) && text.is_char_boundary(end) {
+        if prev_ok && next_ok {
             return Some((start, end));
-        }
-        start_at = start + 1;
-        if start_at >= text.len() {
-            break;
-        }
-        while start_at < text.len() && !text.is_char_boundary(start_at) {
-            start_at += 1;
         }
     }
     None
@@ -241,5 +263,18 @@ mod tests {
             text,
             "Try [Acme](https://example.org/click) databases for faster queries. *(Sponsored)*"
         );
+    }
+
+    #[test]
+    fn unicode_lowercasing_does_not_panic() {
+        let ad = Ad {
+            ad_text: Some("İstanbul: Acme’yi deneyin.".into()),
+            brand_name: Some("Acme".into()),
+            click_url: Some("https://example.org/click".into()),
+            ..Ad::default()
+        };
+        let text = format_inline_ad(&ad, &InlineAdOptions::default(), true);
+        assert!(text.contains("[Acme](https://example.org/click)"));
+        assert!(text.contains("İstanbul"));
     }
 }
